@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Sorteaza automat PDF-uri cu hotarari de recurs (procedura "Recurs impotriva
+hotararii instantei de apel") in foldere, in functie de solutionarea recursului
+din partea dispositiva.
+
+Cum functioneaza
+----------------
+Pentru fiecare PDF din folderul sursa se extrage textul si se cauta, in zona
+finala a hotararii (dispozitivul), verbul care guverneaza recursul:
+
+    "Admite recursul ..."                -> recurs ADMIS
+    "Admite in parte recursul ..."       -> ADMIS IN PARTE
+    "Respinge recursul ..."              -> recurs RESPINS
+
+Semnatura este data de fraza care leaga verbul (a admite / a respinge) direct
+de cuvantul "recurs", asa cum apare imediat dupa "COMPLETUL, CU UNANIMITATE DE
+VOTURI,". Textul este normalizat (accentele si spatiile albe sunt ignorate),
+astfel incat "Ã", "â", "î" etc. nu afecteaza identificarea.
+
+Daca niciun astfel de tipar nu este gasit, fisierul ajunge in "necunoscute"
+pentru verificare manuala.
+
+Utilizare
+---------
+    python sort_recurs.py                        # sursa ./pdfs, copiere
+    python sort_recurs.py --src C:\\CSJ\\recurs --move
+    python sort_recurs.py --src ./pdfs --dry-run # previzualizare, fara mutare
+
+Reguli de siguranta:
+  * implicit fisierele sunt COPIATE (originalele raman neatinger);
+  * foloseste --move pentru a le MUTA efectiv;
+  * foloseste --dry-run pentru a vedea mai intai clasificarea.
+"""
+
+import argparse
+import os
+import re
+import shutil
+import sys
+import unicodedata
+
+try:
+    import pymupdf
+except ImportError:
+    sys.exit("Dependenta 'pymupdf' lipseste. Instaleaza cu: uv pip install pymupdf")
+
+# Consola Windows foloseste adesea o pagina de cod moștenita (cp437/cp850) care
+# nu poate coda diacriticele romanesti; fortam UTF-8 ca afisarea sa nu crapeze.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+# Subfolderele de destinatie (clasele de solutionare).
+CATEGORIES = {
+    "admis": "recurs_admis",
+    "partial": "admis_in_parte",
+    "respins": "recurs_respins",
+    "necunoscut": "necunoscute",
+}
+
+# Textul de lucru are accentele eliminate, literele mici si spatiile reduse la
+# unul singur. Marcatorii de mai jos sunt cautati in aceasta forma.
+
+# Antetul sectiunii de opinie separata/concurenta este SCRIS CU LITERE SPATIATE
+# in PDF-urile CSJ ("O p i n i e   s e p a r a t a"), spre deosebire de
+# simpla mentionare din motive ("opinie separata a fost formulata..."), care
+# NU are literele spatiate. Doar antetul taie sectiunea care NU e solutia.
+_OPINION_RE = re.compile(
+    r"o\s+p\s+i\s+n\s+i\s+e\s+"
+    r"(?:s\s+e\s+p\s+a\s+r\s+a\s+t|c\s+o\s+n\s+c\s+u\s+r\s+e\s+n\s+t"
+    r"|a\s+l\s+a\s+t\s+u\s+r\s+a\s+t|c\s+o\s+m\s+u\s+n\s+a)"
+)
+
+# Marcatori care semnaleaza inceputul dispozitivului (solutia propriu-zisa).
+_MARKERS = [
+    "d e c i d e", "decide:", "pentru aceste motive", "unanim",
+    "hotaraste:", "hotarasti:", "in urmatoarea", "completul, cu",
+]
+
+# Radacini verbale/nominale care indica solutionarea recursului.
+_ADMIT_ROOTS = ["admit"]                 # admite, se admit, admiterea, admitem
+_CASARE_ROOT = ["caseaza", "casar", "cazar"]  # casare/casarea => recurs primit
+_REJECT_ROOTS = [                        # respins / inadmisibil / nefondat
+    "resping", "inadmisib", "nefondat",
+    "fara obiect", "restitui", "lasa fara", "lipsit",
+]
+
+
+def strip_accents(text):
+    return "".join(
+        c for c in unicodedata.normalize("NFD", text)
+        if unicodedata.category(c) != "Mn"
+    )
+
+
+def extract_text(path):
+    """Returneaza tot textul PDF-ului ca sir unic (UTF-8)."""
+    with pymupdf.open(path) as doc:
+        return "".join(page.get_text() for page in doc)
+
+
+def _first_pos(text, roots):
+    """Indexul primei aparitii dintre mai multe radacini (sau None)."""
+    positions = [text.find(r) for r in roots]
+    positions = [p for p in positions if p >= 0]
+    return min(positions) if positions else None
+
+
+def classify(text):
+    """Returneaza (cheie_clasa, fraza_gasita).
+
+    Mai intai elimina sectiunea de opinie separata/concurenta (antetul cu
+    litere spatiate), care apare DUPA dispozitiv si poate contine
+    "inadmisibilitate"/"nefondat", dar NU reprezinta solutitia instantei.
+    Apoi cauta dispozitivul (ultimul marker "D E C I D E" / "PENTRU ACESTE
+    MOTIVE" / "CU UNANIMITATE") si decide dupa radacina verbala care apare
+    prima in dispozitiv.
+    """
+    norm = re.sub(r"\s+", " ", strip_accents(text)).lower()
+
+    # Taiem de la antetul (spatiat) al unei opinii separate/concurente.
+    cut = _OPINION_RE.search(norm)
+    if cut:
+        norm = norm[:cut.start()]
+
+    marker = max((norm.rfind(m) for m in _MARKERS), default=-1)
+    # Dispozitivul; daca nu gasim un marker, luam finalul sectiuni ramase.
+    op = norm[marker:] if marker >= 0 else norm[-600:]
+
+    # Sanitate: o hotarare de recurs trebuie sa mentioneze "recurs" in
+    # dispozitiv. Altfel (ex. cerere de revizuire, alta procedura) nu putem
+    # decide solutionarea recursului -> ramane pentru verificare manuala.
+    if "recurs" not in op:
+        return "necunoscut", None
+
+    candidates = []
+    for roots, label in ((_ADMIT_ROOTS, "admis"),
+                         (_CASARE_ROOT, "admis"),
+                         (_REJECT_ROOTS, "respins")):
+        pos = _first_pos(op, roots)
+        if pos is not None:
+            candidates.append((pos, label))
+    if not candidates:
+        return "necunoscut", None
+
+    pos, label = min(candidates)
+    if label == "admis" and (
+        re.search(r"admit\w*\s+in parte", op)
+        or re.search(r"in parte\s+(din\s+)?recurs", op)
+    ):
+        label = "partial"
+    return label, op[pos:pos + 40].strip()
+
+
+def unique_dest(dest_dir, filename):
+    """Evita coliziunile de nume in folderul destinatie."""
+    target = os.path.join(dest_dir, filename)
+    if not os.path.exists(target):
+        return target
+    stem, ext = os.path.splitext(filename)
+    i = 1
+    while True:
+        target = os.path.join(dest_dir, f"{stem}__{i}{ext}")
+        if not os.path.exists(target):
+            return target
+        i += 1
+
+
+def list_pdfs(src):
+    files = [
+        os.path.join(src, f) for f in sorted(os.listdir(src))
+        if f.lower().endswith(".pdf") and os.path.isfile(os.path.join(src, f))
+    ]
+    return files
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        prog="csj-sort",
+        description="Clasifica PDF-uri cu hotarari de recurs in foldere "
+                    "in functie de solutionare (admis / in parte / respins).")
+    ap.add_argument("folder", nargs="?", default=None,
+                    help="folderul cu PDF-uri de sortat (poate inlocui --src)")
+    ap.add_argument("--src", default=None,
+                    help="folderul cu PDF-uri de clasificat (default: ./pdfs)")
+    ap.add_argument("--dest", default=None,
+                    help="folderul de baza pentru subfolderele de clasificare "
+                         "(default: <src>/sortate)")
+    ap.add_argument("--move", action="store_true",
+                    help="MUTA fisierele in loc sa le copieze")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="doar afiseaza clasificarea, fara a copia/muta")
+    args = ap.parse_args()
+
+    # Argumentul pozitional "folder" are prioritate fata de --src.
+    chosen = args.folder or args.src or "pdfs"
+    src = chosen.strip().strip('"').strip("'")
+    if not os.path.isdir(src):
+        sys.exit(f"Folderul sursa nu exista: {os.path.abspath(src)}")
+
+    dest_root = args.dest.strip().strip('"').strip("'") if args.dest \
+        else os.path.join(src, "sortate")
+
+    pdfs = list_pdfs(src)
+    if not pdfs:
+        print(f"Niciun PDF gasit in: {os.path.abspath(src)}")
+        return
+
+    action = "MUTARE" if args.move else "COPIERE"
+    if args.dry_run:
+        action = "PREVIZUALIZARE"
+    print(f"Folder sursa : {os.path.abspath(src)}")
+    print(f"Folder destin.: {os.path.abspath(dest_root)}")
+    print(f"Mod          : {action} ({len(pdfs)} PDF-uri gasite)\n")
+
+    if not args.dry_run:
+        for sub in CATEGORIES.values():
+            os.makedirs(os.path.join(dest_root, sub), exist_ok=True)
+
+    counts = {k: 0 for k in CATEGORIES}
+    for path in pdfs:
+        name = os.path.basename(path)
+        try:
+            text = extract_text(path)
+        except Exception as exc:
+            print(f"  [ERORE] {name}: nu pot citi PDF-ul ({exc})")
+            counts["necunoscut"] += 1
+            continue
+
+        label, phrase = classify(text)
+        counts[label] += 1
+        sub = CATEGORIES[label]
+        shown = f'"{phrase}..."' if phrase else "fara dispozitiv de recurs"
+
+        if args.dry_run:
+            print(f"  [{sub:<14}] {name}  <- {shown}")
+            continue
+
+        target = unique_dest(os.path.join(dest_root, sub), name)
+        if args.move:
+            shutil.move(path, target)
+        else:
+            shutil.copy2(path, target)
+        print(f"  [{sub:<14}] {name}  <- {shown}")
+
+    print("\n==== Rezumat ====")
+    print(f"  Recurs admis      : {counts['admis']}")
+    print(f"  Admis in parte    : {counts['partial']}")
+    print(f"  Recurs respins    : {counts['respins']}")
+    print(f"  Necunoscute       : {counts['necunoscut']}  (de verificat manual)")
+    if not args.dry_run:
+        print(f"\nFisierele sunt in: {os.path.abspath(dest_root)}")
+    else:
+        print("\n(Previzualizare - niciun fisier nu a fost copiat sau mutat.)")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nIntrerupt de utilizator.")
+        sys.exit(130)

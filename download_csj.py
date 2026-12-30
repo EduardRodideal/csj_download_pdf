@@ -350,6 +350,7 @@ def interactive_setup(default_delay, default_workers):
 
 def main():
     ap = argparse.ArgumentParser(
+        prog="csj-download",
         description="Download CSJ (Moldova) Penal Section decisions filtered by "
                     "procedure and year.")
     ap.add_argument("--procedure", help="procedure: number 1-8 or (part of) its name")
