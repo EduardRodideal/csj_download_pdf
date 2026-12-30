@@ -1,0 +1,12 @@
+[project]
+name = "csj-download-pdf"
+version = "0.1.0"
+description = "Download PDF decisions from the Penal Section of the Supreme Court of Justice of Moldova (jurisprudenta.csj.md), filtered by procedure and year."
+requires-python = ">=3.9"
+dependencies = [
+    "requests[socks]>=2.28",
+]
+
+[tool.uv]
+# This is a single-script project, not an installable package.
+package = false

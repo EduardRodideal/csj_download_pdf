@@ -1,0 +1,1 @@
+Install deps with `pip install -r requirements.txt`; run as `python download_csj.py [--start-id N] [--end-id N] [--limit N] [--out DIR] [--delay S] [--overwrite] [--no-normalize-year] [--keep-unknown]`. Progress is resumable via `_manifest.csv` written into the output directory.

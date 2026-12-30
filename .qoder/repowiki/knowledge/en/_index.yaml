@@ -1,0 +1,18 @@
+# 知识卡导出索引文件
+schema_version: 1
+locale: en-US
+branch: Q0DeR-MaG1C-BrAnCh-Fo2-NoN-GiT-Or-No-C0MmIt
+nodes_managed: true
+exported_at: "2026-12-30T09:50:36Z"
+modules:
+    "":
+        dir_name: CSJ Penal Decisions PDF Downloader
+        title: CSJ Penal Decisions PDF Downloader
+        scope:
+            - _probe.py
+            - download_csj.py
+            - requirements.txt
+        source_files: []
+        children: []
+        depends_on: []
+        related_to: []

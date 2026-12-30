@@ -1,0 +1,1 @@
+Python 3 standard library (argparse, threading, re) plus `requests` for HTTP and PyMuPDF (`pymupdf`/legacy `fitz`) for reading the first two pages of each downloaded PDF to extract the dossier number.

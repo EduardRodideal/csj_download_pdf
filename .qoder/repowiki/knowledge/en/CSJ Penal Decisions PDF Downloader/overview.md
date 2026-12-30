@@ -1,0 +1,1 @@
+Single-script CLI that enumerates sequential internal ids on jurisprudenta.csj.md to download Moldova Supreme Court penal-section decision PDFs, naming each by the dossier number extracted from the PDF text.

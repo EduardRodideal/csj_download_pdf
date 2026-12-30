@@ -1,0 +1,4 @@
+- Worker functions return a `(status, detail)` tuple where status is one of `ok`/`skip`/`missing`/`error`, letting the caller aggregate counts without exceptions crossing the boundary.
+- Filesystem writes are made crash-safe by writing to `<path>.part` and then calling `os.replace` to atomically move it into place.
+- Shared mutable state across threads (stdout printing, manifest file handle) is guarded by dedicated `threading.Lock` instances rather than ad-hoc synchronization.
+- User-facing progress messages go through a single `log()` helper that wraps `print(..., flush=True)` under a lock, instead of bare `print` calls scattered through the code.
