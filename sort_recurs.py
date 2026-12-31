@@ -59,8 +59,19 @@ CATEGORIES = {
     "admis": "recurs_admis",
     "partial": "admis_in_parte",
     "respins": "recurs_respins",
+    "retras": "recursuri_retractate",
+    "nepublicata": "decizii_nepublicate",
     "necunoscut": "necunoscute",
 }
+
+# Semnatura unei decizii NEPUBLICATA: instanta dispune ca hotararea sa nu fie
+# facuta publica (art. 18 alin. (2) CPP - protectia minorilor / date sexuale).
+_NEPUBLICATA_RE = re.compile(
+    r"nu (?:va fi|vor fi) (?:plasat|publicat|facut public)"
+    r"|nu urmeaz[aă] a fi (?:plasat|publicat)"
+    r"|pagina web a instantei"
+    r"|art. ?18 alin. ?\(?2\)?"
+)
 
 # Textul de lucru are accentele eliminate, literele mici si spatiile reduse la
 # unul singur. Marcatorii de mai jos sunt cautati in aceasta forma.
@@ -77,9 +88,17 @@ _OPINION_RE = re.compile(
 
 # Marcatori care semnaleaza inceputul dispozitivului (solutia propriu-zisa).
 _MARKERS = [
-    "d e c i d e", "decide:", "pentru aceste motive", "unanim",
+    "d e c i d e", "decide:", "d e c i z i e", "decizie:",
+    "pentru aceste motive", "unanim",
     "hotaraste:", "hotarasti:", "in urmatoarea", "completul, cu",
 ]
+
+# Solutie de RETRAGERE/INCETARE: recurentul isi retrage recursul, iar instanta
+# inceteaza procedura. Nu e nici admitere, nici respingere pe fond.
+_RETRAS_RE = re.compile(
+    r"incetarea procedurii|inceta procedura|s?a incetat procedura"
+    r"|retragerea recursului|renuntarea (?:la )?recurs|renuntat la recurs"
+)
 
 # Radacini verbale/nominale care indica solutionarea recursului.
 _ADMIT_ROOTS = ["admit"]                 # admite, se admit, admiterea, admitem
@@ -122,6 +141,12 @@ def classify(text):
     """
     norm = re.sub(r"\s+", " ", strip_accents(text)).lower()
 
+    # Decizie nepublicata: instanta dispune ca hotararea sa nu fie facuta
+    # publica (art. 18 alin. (2) CPP). Aceasta clasa are prioritate absoluta,
+    # indiferent de solutia de fond a recursului.
+    if _NEPUBLICATA_RE.search(norm):
+        return "nepublicata", None
+
     # Taiem de la antetul (spatiat) al unei opinii separate/concurente.
     cut = _OPINION_RE.search(norm)
     if cut:
@@ -136,6 +161,12 @@ def classify(text):
     # decide solutionarea recursului -> ramane pentru verificare manuala.
     if "recurs" not in op:
         return "necunoscut", None
+
+    # Solutie de retragere/incetare: are prioritate in fata admiterii/
+    # respingerii, pentru ca dispozitivul nu solutioneaza fondul recursului.
+    m_retras = _RETRAS_RE.search(op)
+    if m_retras:
+        return "retras", op[m_retras.start():m_retras.start() + 40].strip()
 
     candidates = []
     for roots, label in ((_ADMIT_ROOTS, "admis"),
@@ -248,10 +279,12 @@ def main():
         print(f"  [{sub:<14}] {name}  <- {shown}")
 
     print("\n==== Rezumat ====")
-    print(f"  Recurs admis      : {counts['admis']}")
-    print(f"  Admis in parte    : {counts['partial']}")
-    print(f"  Recurs respins    : {counts['respins']}")
-    print(f"  Necunoscute       : {counts['necunoscut']}  (de verificat manual)")
+    print(f"  Recurs admis       : {counts['admis']}")
+    print(f"  Admis in parte     : {counts['partial']}")
+    print(f"  Recurs respins     : {counts['respins']}")
+    print(f"  Recurs retras      : {counts['retras']}")
+    print(f"  Decizii nepublicate: {counts['nepublicata']}")
+    print(f"  Necunoscute        : {counts['necunoscut']}  (de verificat manual)")
     if not args.dry_run:
         print(f"\nFisierele sunt in: {os.path.abspath(dest_root)}")
     else:
