@@ -147,10 +147,35 @@ def strip_accents(text):
     )
 
 
+def _extract_pdfminer(path):
+    """Extragere de rezerva cu pdfminer (esueaza lin if nu e instalat)."""
+    try:
+        from pdfminer.high_level import extract_text as _pm
+    except Exception:
+        return ""
+    try:
+        return _pm(path) or ""
+    except Exception:
+        return ""
+
+
+# Sub acest numar de caractere extrase, PDF-ul e aproape sigur „gol" pentru
+# pymupdf (encodare defecta a fontului: intoarce doar numarul de pagina).
+_MIN_TEXT = 200
+
+
 def extract_text(path):
-    """Returneaza tot textul PDF-ului ca sir unic (UTF-8)."""
+    """Returneaza tot textul PDF-ului ca sir unic (UTF-8).
+
+    Unele PDF-uri CSJ au fonturi cu encodare defecta (Identity-H fara
+    ToUnicode) pe care pymupdf le rateaza complet. Cand pymupdf intoarce
+    prea putin text, recurgem la pdfminer, care le decodifica corect.
+    """
     with pymupdf.open(path) as doc:
-        return "".join(page.get_text() for page in doc)
+        text = "".join(page.get_text() for page in doc)
+    if len(text.strip()) < _MIN_TEXT:
+        text = _extract_pdfminer(path) or text
+    return text
 
 
 def _first_pos(text, roots):
