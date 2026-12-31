@@ -108,6 +108,37 @@ _REJECT_ROOTS = [                        # respins / inadmisibil / nefondat
     "fara obiect", "restitui", "lasa fara", "lipsit",
 ]
 
+# Semnatura legala a solutiei, citata in dispozitiv: art. 435 Cod procedura
+# penala. Instanta isi intemeiaza solutia pe un alineat/punct anume:
+#   alin. (1) pct. 1) = respinge recursul, cu mentinerea hotararii -> respins
+#   alin. (1) pct. 2) = admite recursul, cazeaza (lit. a-d)          -> admis
+# Aceasta semnatura e mai sigura decat radacinile verbale (care pot capta
+# „casarea" din cererea recurentului, nu din solutia instantei).
+_ART435_START = [
+    "pentru aceste motive", "in temeiul", "in conformitate cu", "unanim",
+    "completul, cu", "d e c i d e", "d e c i z i e", "hotaraste", "hotarasti",
+]
+_ART435_RESPINS_RE = re.compile(r"435\s*alin\.\s*\(1\)\s*pct\.\s*1\)")
+_ART435_ADMIS_RE = re.compile(r"435\s*alin\.\s*\(1\)\s*pct\.\s*2\)")
+
+
+def _art435_outcome(norm):
+    """Solutia dedusa din trimiterea la art. 435 CPP in zona dispozitivului.
+
+    Returneaza "respins", "admis" sau None (fara o trimitere concludenta).
+    """
+    start = max((norm.rfind(m) for m in _ART435_START), default=-1)
+    # Fereastra operaționala: de la ultimul marker, dar niciodata mai sus de
+    # ultimele ~2000 caractere (dispozitivul + semnaturile sunt la final).
+    win = norm[max(start, len(norm) - 2000):] if start >= 0 else norm[-2000:]
+    respins = bool(_ART435_RESPINS_RE.search(win))
+    admis = bool(_ART435_ADMIS_RE.search(win))
+    if respins and not admis:
+        return "respins"
+    if admis and not respins:
+        return "admis"
+    return None
+
 
 def strip_accents(text):
     return "".join(
@@ -167,6 +198,17 @@ def classify(text):
     m_retras = _RETRAS_RE.search(op)
     if m_retras:
         return "retras", op[m_retras.start():m_retras.start() + 40].strip()
+
+    # Semnatura legala art. 435 CPP: semnatura principala a solutiei. Ea e mai
+    # sigura decat verbele, pentru ca verbele pot aparea in motive/cerere.
+    art = _art435_outcome(norm)
+    if art == "respins":
+        return "respins", "art. 435 alin.(1) pct.1)"
+    if art == "admis":
+        if (re.search(r"admit\w*\s+in parte", op)
+                or re.search(r"in parte\s+(din\s+)?recurs", op)):
+            return "partial", "art. 435 alin.(1) pct.2) in parte"
+        return "admis", "art. 435 alin.(1) pct.2)"
 
     candidates = []
     for roots, label in ((_ADMIT_ROOTS, "admis"),
