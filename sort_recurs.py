@@ -59,7 +59,7 @@ CATEGORIES = {
     "admis": "recurs_admis",
     "partial": "admis_in_parte",
     "respins": "recurs_respins",
-    "retras": "recursuri_retractate",
+    "retras": "recursuri_retrase",
     "nepublicata": "decizii_nepublicate",
     "necunoscut": "necunoscute",
 }
