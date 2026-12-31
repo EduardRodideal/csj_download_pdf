@@ -12,6 +12,7 @@ dependencies = [
 [project.scripts]
 csj-download = "download_csj:main"
 csj-sort = "sort_recurs:main"
+csj-pages = "count_pages:main"
 
 [build-system]
 requires = ["setuptools>=61"]
@@ -19,5 +20,5 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 # Flat, single-module layout: expose the two top-level scripts as modules.
-py-modules = ["download_csj", "sort_recurs"]
+py-modules = ["download_csj", "sort_recurs", "count_pages"]
 packages = []

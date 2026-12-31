@@ -61,15 +61,21 @@ CATEGORIES = {
     "respins": "recurs_respins",
     "retras": "recursuri_retrase",
     "nepublicata": "decizii_nepublicate",
+    "revizuire_admis": "cereri_revizuire/admis",
+    "revizuire_respins": "cereri_revizuire/respins",
     "necunoscut": "necunoscute",
 }
 
 # Semnatura unei decizii NEPUBLICATA: instanta dispune ca hotararea sa nu fie
 # facuta publica (art. 18 alin. (2) CPP - protectia minorilor / date sexuale).
+# Atentie: trimiterea la "pagina web a instantei" trebuie conditionata de o
+# NEGATIE LA TIMP VIITOR/IMPERATIV ("nu va fi ... pe pagina web"), altfel se
+# capteaza si narațiunea la timp trecut despre hotararea instantei de apel
+# ("decizia instantei de apel nu a fost plasata pe pagina web a instantei"),
+# care NU este o dispoziție de nepublicare a prezentei hotarari.
 _NEPUBLICATA_RE = re.compile(
-    r"nu (?:va fi|vor fi) (?:plasat|publicat|facut public)"
-    r"|nu urmeaz[aă] a fi (?:plasat|publicat)"
-    r"|pagina web a instantei"
+    r"nu (?:va fi|vor fi|urma\w* a fi)[^.;]{0,80}?"
+    r"(?:pagina web|publicat|plasat|facut\w* public)"
     r"|art. ?18 alin. ?\(?2\)?"
 )
 
@@ -159,6 +165,18 @@ def _extract_pdfminer(path):
         return ""
 
 
+# Semnatura unei CERERI DE REVIZUIRE: instanta soluționeaza o cerere de
+# revizuire, nu un recurs. Semnatura legala este art. 462 Cod procedura penala
+# ("Hotararea instantei de revizuire"), dar art. 462 poate fi citat si intr-un
+# recurs (ex. ca temei pentru casare/remitere), deci NU e suficient singur.
+# Cerem SI verbul de dispozitiv care guverneaza direct "cererea de revizuire"
+# ("admite/respinge cererea de revizuire"), nu o simpla mentionare.
+_REVIZUIRE_ART_RE = re.compile(r"art. ?462|articolul ?462")
+_REVIZUIRE_OP_RE = re.compile(
+    r"(admite|respinge|admitem|restituie|lasa fara obiect)\w*[^.;]{0,30}?"
+    r"(?:cererea|cerere) de revizuire"
+)
+
 # Sub acest numar de caractere extrase, PDF-ul e aproape sigur „gol" pentru
 # pymupdf (encodare defecta a fontului: intoarce doar numarul de pagina).
 _MIN_TEXT = 200
@@ -202,6 +220,17 @@ def classify(text):
     # indiferent de solutia de fond a recursului.
     if _NEPUBLICATA_RE.search(norm):
         return "nepublicata", None
+
+    # Cerere de revizuire: se judeca "cererea de revizuire" in temeiul
+    # art. 462 CPP, nu un recurs. Conditionam art. 462 de verbul de dispozitiv
+    # care guverneaza "cererea de revizuire", ca sa nu captam recursuri care
+    # doar citaza art. 462 ca temei secundar. Verbul decide admis vs. respins.
+    if _REVIZUIRE_ART_RE.search(norm):
+        m_rev = _REVIZUIRE_OP_RE.search(norm)
+        if m_rev:
+            label = ("revizuire_admis" if m_rev.group(1).startswith("admit")
+                     else "revizuire_respins")
+            return label, m_rev.group(0)[:40]
 
     # Taiem de la antetul (spatiat) al unei opinii separate/concurente.
     cut = _OPINION_RE.search(norm)
@@ -276,6 +305,72 @@ def list_pdfs(src):
     return files
 
 
+def _cat_dir(dest_root, sub):
+    """Construieste calea unui folder de categorie, suportand subfoldere.
+
+    Unii predictor de categorie pot fi pe mai multe niveluri, separate prin
+    "/" (ex. "cereri_revizuire/admis").
+    """
+    return os.path.join(dest_root, *sub.split("/"))
+
+
+def remove_empty_dirs(dest_root):
+    """Sterge subfolderele de categorie ramase goale dupa sortare.
+
+    Folosim os.rmdir, care esueaza daca folderul nu e gol, deci nu pierdem
+    niciodata fisiere din greseala. Curata si parintii ramasi goale (ex.
+    "cereri_revizuire" daca nici admis, nici respins nu au continut).
+    """
+    removed = []
+    parents = []
+    for sub in CATEGORIES.values():
+        path = _cat_dir(dest_root, sub)
+        parents.append(os.path.dirname(path))
+        try:
+            if os.path.isdir(path) and not os.listdir(path):
+                os.rmdir(path)
+                removed.append(sub)
+        except OSError:
+            pass
+    # Curata parintii intermediari ramasi goale (ex. cereri_revizuire).
+    root_norm = os.path.normpath(dest_root)
+    for parent in dict.fromkeys(parents):
+        if not parent or os.path.normpath(parent) == root_norm:
+            continue
+        try:
+            if os.path.isdir(parent) and not os.listdir(parent):
+                os.rmdir(parent)
+                removed.append(os.path.relpath(parent, dest_root))
+        except OSError:
+            pass
+    return removed
+
+
+def rename_dirs_with_counts(dest_root):
+    """Adauga numarul de fisiere la numele fiecarui folder-frunza de categorie.
+
+    Exemplu: "recurs_admis" devine "recurs_admis_329", iar
+    "cereri_revizuire/admis" devine "cereri_revizuire/admis_3". Intoarce lista
+    perechilor (cale_veche, cale_noua) pentru folderele redenumite efectiv.
+    """
+    renamed = []
+    for sub in CATEGORIES.values():
+        path = _cat_dir(dest_root, sub)
+        if not os.path.isdir(path):
+            continue
+        n = len([f for f in os.listdir(path) if os.path.isfile(os.path.join(path, f))])
+        leaf = os.path.basename(path)
+        new_path = os.path.join(os.path.dirname(path), f"{leaf}_{n}")
+        if os.path.exists(new_path):
+            continue
+        try:
+            os.rename(path, new_path)
+            renamed.append((sub, os.path.relpath(new_path, dest_root)))
+        except OSError:
+            pass
+    return renamed
+
+
 def main():
     ap = argparse.ArgumentParser(
         prog="csj-sort",
@@ -317,7 +412,7 @@ def main():
 
     if not args.dry_run:
         for sub in CATEGORIES.values():
-            os.makedirs(os.path.join(dest_root, sub), exist_ok=True)
+            os.makedirs(_cat_dir(dest_root, sub), exist_ok=True)
 
     counts = {k: 0 for k in CATEGORIES}
     for path in pdfs:
@@ -338,12 +433,15 @@ def main():
             print(f"  [{sub:<14}] {name}  <- {shown}")
             continue
 
-        target = unique_dest(os.path.join(dest_root, sub), name)
+        target = unique_dest(_cat_dir(dest_root, sub), name)
         if args.move:
             shutil.move(path, target)
         else:
             shutil.copy2(path, target)
         print(f"  [{sub:<14}] {name}  <- {shown}")
+
+    removed = [] if args.dry_run else remove_empty_dirs(dest_root)
+    renamed = [] if args.dry_run else rename_dirs_with_counts(dest_root)
 
     print("\n==== Rezumat ====")
     print(f"  Recurs admis       : {counts['admis']}")
@@ -351,9 +449,18 @@ def main():
     print(f"  Recurs respins     : {counts['respins']}")
     print(f"  Recurs retras      : {counts['retras']}")
     print(f"  Decizii nepublicate: {counts['nepublicata']}")
+    rev_total = counts["revizuire_admis"] + counts["revizuire_respins"]
+    print(f"  Cereri de revizuire: {rev_total} "
+          f"(admis: {counts['revizuire_admis']}, respins: {counts['revizuire_respins']})")
     print(f"  Necunoscute        : {counts['necunoscut']}  (de verificat manual)")
     if not args.dry_run:
         print(f"\nFisierele sunt in: {os.path.abspath(dest_root)}")
+        if renamed:
+            print("Foldere redenumite cu numarul de fisiere:")
+            for old, new in renamed:
+                print(f"  {old} -> {new}")
+        if removed:
+            print("Foldere goale sterse: " + ", ".join(removed))
     else:
         print("\n(Previzualizare - niciun fisier nu a fost copiat sau mutat.)")
 
